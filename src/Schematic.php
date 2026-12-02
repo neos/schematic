@@ -6,6 +6,8 @@ namespace Neos\Schematic;
 
 use Neos\JsonSchema\ProvidesSchema;
 use Neos\JsonSchema\Schema;
+use Neos\JsonSchema\Validation\ValidationFailedException;
+use Neos\Schematic\Exception\InstantiationFailed;
 use Neos\Schematic\Exception\UnextractableValue;
 use Neos\Schematic\Instantiation\EnumCaseInstantiator;
 use Neos\Schematic\Instantiation\Instantiator;
@@ -63,6 +65,10 @@ final class Schematic
      * caller handling input from outside wants. A named constructor, which has no half-built value object to hand
      * back, reads the same result with {@see InstantiationResult::valueOrThrow()}.
      *
+     * A constructor may reject input its schema accepts, by a rule the schema cannot express, by throwing a
+     * {@see ValidationFailedException} (or an {@see InstantiationFailed}, from a named constructor it calls). Its
+     * issues are reported in the failed result. Any other exception is thrown.
+     *
      * Safe to call from the class's own named constructor.
      *
      * @template T of ProvidesSchema
@@ -88,7 +94,12 @@ final class Schematic
                 ),
             ),
         );
-        return InstantiationResult::built($instantiator->build($className, $input, $instantiator));
+        try {
+            return InstantiationResult::built($instantiator->build($className, $input, $instantiator));
+        } catch (ValidationFailedException|InstantiationFailed $exception) {
+            // a constructor rejecting input its schema let through: reported like a schema violation
+            return InstantiationResult::failed($className, $exception->issues);
+        }
     }
 
     /**
