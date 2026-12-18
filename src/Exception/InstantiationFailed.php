@@ -14,8 +14,12 @@ use Neos\JsonSchema\Validation\Issues;
  *
  * The result {@see Schematic::instantiate()} returns covers the other case: a whole payload arriving from outside,
  * where every issue in it is wanted at once rather than the first one as an exception.
+ *
+ * Thrown from inside another class's constructor, it is reported by {@see Schematic::instantiate()} as an issue of
+ * that class's input. It is an `\InvalidArgumentException` because that is what it reports: an argument that is not
+ * a valid value.
  */
-final class InstantiationFailed extends \RuntimeException
+final class InstantiationFailed extends \InvalidArgumentException
 {
     private function __construct(
         string $message,

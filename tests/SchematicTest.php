@@ -19,6 +19,7 @@ use Neos\Schematic\Tests\Fixtures\Channel;
 use Neos\Schematic\Tests\Fixtures\Feature;
 use Neos\Schematic\Tests\Fixtures\Forgetful;
 use Neos\Schematic\Tests\Fixtures\Hidden;
+use Neos\Schematic\Tests\Fixtures\Picky;
 use Neos\Schematic\Tests\Fixtures\Post;
 use Neos\Schematic\Tests\Fixtures\Rating;
 use Neos\Schematic\Tests\Fixtures\Reclusive;
@@ -363,5 +364,49 @@ final class SchematicTest extends TestCase
 
         self::assertFalse($result->success);
         self::assertSame([IssueCode::InvalidType->value], $result->issues->codes());
+    }
+
+    /**
+     * A constructor may enforce a rule the schema cannot express. Input it rejects with a
+     * `ValidationFailedException` is still bad input, so it is reported like a schema violation rather than thrown.
+     */
+    public function testAConstructorRejectingSchemaValidInputIsReportedAsAnIssue(): void
+    {
+        $result = Schematic::instantiate(Picky::class, 'rejected');
+
+        self::assertFalse($result->success);
+        $issues = $result->issues->toArray();
+        self::assertCount(1, $issues);
+        self::assertSame([], $issues[0]->path);
+        self::assertSame('invalid_value', $issues[0]->code);
+        self::assertSame('Rejected by a rule the schema cannot express', $issues[0]->message);
+    }
+
+    /**
+     * A constructor calling another class's named constructor with input it derived: the documented way for a value
+     * object to validate itself throws an `InstantiationFailed`, and its issues are reported the same way.
+     */
+    public function testANamedConstructorFailingInsideAConstructorIsReportedAsAnIssue(): void
+    {
+        $result = Schematic::instantiate(Picky::class, 'nested');
+
+        self::assertFalse($result->success);
+        self::assertSame([IssueCode::InvalidPattern->value], $result->issues->codes());
+    }
+
+    public function testAConstructorAcceptingTheInputIsBuilt(): void
+    {
+        self::assertSame('fine', Schematic::instantiate(Picky::class, 'fine')->valueOrThrow()->value);
+    }
+
+    /**
+     * Reporting is opt-in: any other exception, an `\InvalidArgumentException` included, is not a verdict on the
+     * input that Schematic was told about.
+     */
+    public function testAnyOtherExceptionFromAConstructorIsThrown(): void
+    {
+        $this->expectException(\InvalidArgumentException::class);
+        $this->expectExceptionMessage('Not a rejection Schematic was told about');
+        $unreached = Schematic::instantiate(Picky::class, 'invalid-argument');
     }
 }
