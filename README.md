@@ -17,6 +17,7 @@ Schematic is **a bridge between PHP classes and JSON Schema**. A type owns its s
   * [Instantiation of objects](#instantiation-of-objects)
     * [why we recommend private constructors](#why-we-recommend-private-constructors)
     * [Recommended: Classes validating themselves via static `fromXY` methods](#recommended-classes-validating-themselves-via-static-fromxy-methods)
+    * [Rules the schema cannot express](#rules-the-schema-cannot-express)
     * [Custom instantiation with Instantiator Chains](#custom-instantiation-with-instantiator-chains)
   * [Serialization of objects](#serialization-of-objects)
   * [Types you do not own](#types-you-do-not-own)
@@ -169,6 +170,88 @@ carrying those issues.
 One consequence of validating once: a **hand-written** `schema()` describing a member more loosely than the member's own
 schema does (an `additionalProperties: true` object where a `Slug` really goes) leaves that member unchecked against
 `Slug::schema()`, with its constructor as the last word. `AutoDiscoveringSchema` cannot produce such a schema.
+
+### Rules the schema cannot express
+
+Some rules can't be written down in JSON Schema: a string that has to be valid JSON, or an id that has to exist. A
+value object's constructor may enforce them by throwing a `ValidationFailedException` (from `neos/jsonschema`).
+`Schematic::instantiate()` reports its issues like a schema violation, in a failed result.
+`ValidationFailedException::because()` makes one with a single `invalid_value` issue at the root:
+
+```php
+use Neos\JsonSchema\ProvidesSchema;
+use Neos\JsonSchema\Schema;
+use Neos\JsonSchema\StringSchema;
+use Neos\JsonSchema\Validation\ValidationFailedException;
+use Neos\Schematic\Schematic;
+
+final readonly class JsonDocument implements ProvidesSchema
+{
+    private function __construct(public string $value)
+    {
+        if (!json_validate($value)) {
+            throw ValidationFailedException::because(sprintf('Not a valid JSON document: %s', $value));
+        }
+    }
+
+    public static function schema(): Schema
+    {
+        static $schema = null;
+        return $schema ??= StringSchema::create(pattern: '^\{.*\}$');
+    }
+}
+
+// matches the pattern, but the constructor rejects it
+$result = Schematic::instantiate(JsonDocument::class, '{not json}');
+
+assert($result->success === false);
+assert($result->issues->codes() === ['invalid_value']);
+assert($result->issues->toArray()[0]->message === 'Not a valid JSON document: {not json}');
+```
+
+An `InstantiationFailed` is reported the same way, so a constructor may call another value object's named constructor
+(`Slug::fromString($derived)`) and let it fail.
+
+**Reporting is opt-in.** Any other exception is thrown, an `\InvalidArgumentException` included: Schematic can't tell
+a rejected input from a bug. A constructor wrapping a type that throws something else translates it:
+
+```php
+// ... continues the example above
+final readonly class ForeignJson
+{
+    public static function parse(string $value): array
+    {
+        return json_decode($value, true, flags: JSON_THROW_ON_ERROR);
+    }
+}
+
+final readonly class Settings implements ProvidesSchema
+{
+    public array $parsed;
+
+    private function __construct(public string $value)
+    {
+        try {
+            $this->parsed = ForeignJson::parse($value);
+        } catch (\JsonException $exception) {
+            throw ValidationFailedException::because($exception->getMessage());
+        }
+    }
+
+    public static function schema(): Schema
+    {
+        static $schema = null;
+        return $schema ??= StringSchema::create(pattern: '^\{.*\}$');
+    }
+}
+
+assert(Schematic::instantiate(Settings::class, '{"a":1}')->valueOrThrow()->parsed === ['a' => 1]);
+assert(Schematic::instantiate(Settings::class, '{not json}')->issues->codes() === ['invalid_value']);
+```
+
+Prefer the schema where it can say what you mean: a schema violation is reported at its path, together with every other
+issue in the payload. A constructor runs only once the whole payload is valid, and its issues are reported relative to
+the value passed to `instantiate()`, not to the member that threw.
 
 ### why we recommend private constructors
 
@@ -500,7 +583,8 @@ assert(Schematic::instantiate(Entry::class, ['id' => 'NOT AN ID', 'label' => 'Fi
 
 That last assertion is the reason to write the pattern down rather than let the foreign type enforce it alone:
 everything the published schema accepts reaches `ForeignId::fromString()`, and whatever *it* rejects comes back as an
-exception instead of an issue.
+exception instead of an issue. To have it reported instead, the constructor catches it and throws a
+`ValidationFailedException` (see [Rules the schema cannot express](#rules-the-schema-cannot-express)).
 
 ### A stand-in, when the constraint is shared
 
